@@ -947,6 +947,62 @@ bls_get_devicetree (grub_blsuki_entry_t *entry)
 }
 
 /*
+ * This function returns a string with the commands to load device tree
+ * overlays from the BLS config file.
+ */
+static char *
+bls_get_devicetree_overlay (grub_blsuki_entry_t *entry)
+{
+  char **dtbo_list;
+  char *dtbo_cmd = NULL;
+  char *tmp;
+  grub_size_t size;
+  int i;
+
+  dtbo_list = blsuki_make_list (entry, "devicetree-overlay", NULL);
+  if (dtbo_list != NULL)
+    {
+      size = 0;
+
+      for (i = 0; dtbo_list[i] != NULL; i++)
+	{
+	  if (grub_add (size, sizeof ("devicetree_overlay " GRUB_BOOT_DEVICE "\n") - 1, &size) ||
+	      grub_add (size, grub_strlen (dtbo_list[i]), &size))
+	    {
+	      grub_error (GRUB_ERR_OUT_OF_RANGE,
+			  "overflow detected calculating overlay buffer size");
+	      goto finish;
+	    }
+	}
+
+      if (grub_add (size, 1, &size))
+	{
+	  grub_error (GRUB_ERR_OUT_OF_RANGE,
+		      "overflow detected calculating overlay buffer size");
+	  goto finish;
+	}
+
+      dtbo_cmd = grub_malloc (size);
+      if (dtbo_cmd == NULL)
+	goto finish;
+
+      tmp = dtbo_cmd;
+      for (i = 0; dtbo_list[i] != NULL; i++)
+	{
+	  grub_dprintf ("blsuki", "adding overlay %s\n", dtbo_list[i]);
+	  tmp = grub_stpcpy (tmp, "devicetree_overlay ");
+	  tmp = blsuki_update_boot_device (tmp);
+	  tmp = grub_stpcpy (tmp, dtbo_list[i]);
+	  tmp = grub_stpcpy (tmp, "\n");
+	}
+    }
+
+ finish:
+  grub_free (dtbo_list);
+  return dtbo_cmd;
+}
+
+/*
  * This function puts together all of the commands generated from the contents
  * of the BLS config file and creates a new entry in the GRUB boot menu.
  */
@@ -960,6 +1016,7 @@ bls_create_entry (grub_blsuki_entry_t *entry)
   char *linux_cmd = NULL;
   char *initrd_cmd = NULL;
   char *dt_cmd = NULL;
+  char *dtbo_cmd = NULL;
   char *id = entry->filename;
   grub_size_t id_len;
   char *hotkey = NULL;
@@ -1016,17 +1073,23 @@ bls_create_entry (grub_blsuki_entry_t *entry)
   if (grub_errno != GRUB_ERR_NONE)
     goto finish;
 
+  dtbo_cmd = bls_get_devicetree_overlay (entry);
+  if (grub_errno != GRUB_ERR_NONE)
+    goto finish;
+
   blsuki_save_default = grub_env_get_bool ("blsuki_save_default", false);
-  src = grub_xasprintf ("%s%s%s%s",
+  src = grub_xasprintf ("%s%s%s%s%s",
 			blsuki_save_default ? "savedefault\n" : "",
 			linux_cmd, initrd_cmd ? initrd_cmd : "",
-			dt_cmd ? dt_cmd : "");
+			dt_cmd ? dt_cmd : "",
+			dtbo_cmd ? dtbo_cmd : "");
 
   grub_normal_add_menu_entry (argc, argv, classes, id, users, hotkey, NULL, src, 0, entry);
 
  finish:
   grub_free (linux_cmd);
   grub_free (dt_cmd);
+  grub_free (dtbo_cmd);
   grub_free (initrd_cmd);
   grub_free (classes);
   grub_free (args);

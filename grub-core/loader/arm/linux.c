@@ -486,7 +486,89 @@ grub_cmd_devicetree (grub_command_t cmd __attribute__ ((unused)),
   return grub_errno;
 }
 
-static grub_command_t cmd_linux, cmd_initrd, cmd_devicetree;
+static grub_err_t
+grub_cmd_devicetree_overlay (grub_command_t cmd __attribute__ ((unused)),
+			     int argc, char *argv[])
+{
+  grub_file_t dtbo;
+  void *overlay_blob = NULL;
+  grub_ssize_t overlay_size;
+  grub_size_t base_size, new_size;
+  void *new_fdt;
+
+  if (argc != 1)
+    return grub_error (GRUB_ERR_BAD_ARGUMENT, N_("filename expected"));
+
+  if (!current_fdt || grub_fdt_check_header_nosize (current_fdt) != 0)
+    return grub_error (GRUB_ERR_BAD_OS,
+		       N_("no base device tree loaded"));
+
+  dtbo = grub_file_open (argv[0], GRUB_FILE_TYPE_DEVICE_TREE_OVERLAY);
+  if (!dtbo)
+    return grub_errno;
+
+  overlay_size = grub_file_size (dtbo);
+  if (overlay_size == 0)
+    {
+      grub_file_close (dtbo);
+      return grub_error (GRUB_ERR_BAD_OS, N_("empty overlay file"));
+    }
+
+  overlay_blob = grub_malloc (overlay_size);
+  if (!overlay_blob)
+    {
+      grub_file_close (dtbo);
+      return grub_errno;
+    }
+
+  if (grub_file_read (dtbo, overlay_blob, overlay_size) != overlay_size)
+    {
+      grub_free (overlay_blob);
+      grub_file_close (dtbo);
+      if (!grub_errno)
+	grub_error (GRUB_ERR_BAD_OS, N_("premature end of file %s"),
+		    argv[0]);
+      return grub_errno;
+    }
+  grub_file_close (dtbo);
+
+  if (grub_fdt_check_header (overlay_blob, overlay_size) != 0)
+    {
+      grub_free (overlay_blob);
+      return grub_error (GRUB_ERR_BAD_OS, N_("invalid device tree overlay"));
+    }
+
+  /* Allocate a new writable buffer large enough for base + overlay. */
+  base_size = grub_fdt_get_totalsize (current_fdt);
+  new_size = base_size + overlay_size;
+  new_fdt = grub_malloc (new_size);
+  if (!new_fdt)
+    {
+      grub_free (overlay_blob);
+      return grub_errno;
+    }
+  grub_memcpy (new_fdt, current_fdt, base_size);
+  grub_fdt_set_totalsize (new_fdt, new_size);
+
+  if (grub_fdt_overlay_apply (new_fdt, new_size, overlay_blob) != 0)
+    {
+      grub_free (new_fdt);
+      grub_free (overlay_blob);
+      return grub_error (GRUB_ERR_BAD_OS,
+			 N_("failed to apply device tree overlay"));
+    }
+
+  /* current_fdt may point to firmware data or a previous allocation. Only
+     free it if it was dynamically allocated (not equal to firmware data). */
+  if (current_fdt != (const void *) grub_arm_firmware_get_boot_data ())
+    grub_free ((void *) current_fdt);
+
+  current_fdt = new_fdt;
+  grub_free (overlay_blob);
+  return GRUB_ERR_NONE;
+}
+
+static grub_command_t cmd_linux, cmd_initrd, cmd_devicetree, cmd_devicetree_overlay;
 
 GRUB_MOD_INIT (linux)
 {
@@ -497,6 +579,10 @@ GRUB_MOD_INIT (linux)
   cmd_devicetree = grub_register_command_lockdown ("devicetree", grub_cmd_devicetree,
 						   /* TRANSLATORS: DTB stands for device tree blob. */
 						   0, N_("Load DTB file."));
+  cmd_devicetree_overlay =
+    grub_register_command_lockdown ("devicetree_overlay",
+				    grub_cmd_devicetree_overlay, 0,
+				    N_("Apply DTBO overlay file."));
   my_mod = mod;
   current_fdt = (const void *) grub_arm_firmware_get_boot_data ();
   machine_type = grub_arm_firmware_get_machine_type ();
@@ -507,4 +593,5 @@ GRUB_MOD_FINI (linux)
   grub_unregister_command (cmd_linux);
   grub_unregister_command (cmd_initrd);
   grub_unregister_command (cmd_devicetree);
+  grub_unregister_command (cmd_devicetree_overlay);
 }

@@ -120,6 +120,19 @@ const void *EXPORT_FUNC(grub_fdt_get_prop) (const void *fdt, unsigned int nodeof
 
 int EXPORT_FUNC(grub_fdt_set_prop) (void *fdt, unsigned int nodeoffset, const char *name,
 				    const void *val, grub_uint32_t len);
+int EXPORT_FUNC(grub_fdt_find_node_by_path) (const void *fdt, const char *path);
+int EXPORT_FUNC(grub_fdt_find_node_by_phandle) (const void *fdt,
+						grub_uint32_t phandle);
+grub_uint32_t EXPORT_FUNC(grub_fdt_get_max_phandle) (const void *fdt);
+int EXPORT_FUNC(grub_fdt_first_prop) (const void *fdt, unsigned int nodeoffset,
+				      const char **name, grub_uint32_t *len);
+int EXPORT_FUNC(grub_fdt_next_prop) (const void *fdt, int propoffset,
+				     const char **name, grub_uint32_t *len);
+const void *EXPORT_FUNC(grub_fdt_get_prop_value) (const void *fdt,
+						  int propoffset);
+int EXPORT_FUNC(grub_fdt_overlay_apply) (void *fdt, grub_size_t fdt_size,
+					 const void *overlay);
+
 #define grub_fdt_set_prop32(fdt, nodeoffset, name, val)	\
 ({ \
   grub_uint32_t _val = grub_cpu_to_be32(val); \

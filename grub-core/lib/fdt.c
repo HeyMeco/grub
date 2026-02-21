@@ -502,6 +502,226 @@ int grub_fdt_set_prop (void *fdt, unsigned int nodeoffset, const char *name,
 }
 
 int
+grub_fdt_find_node_by_path (const void *fdt, const char *path)
+{
+  int node = 0; /* root node offset */
+  const char *p = path;
+  char component[256];
+
+  if (!path || path[0] != '/')
+    return -1;
+
+  p++;
+  if (*p == '\0')
+    return 0; /* root node */
+
+  while (*p)
+    {
+      const char *slash;
+      grub_size_t len;
+
+      slash = grub_strchr (p, '/');
+      if (slash)
+	len = (grub_size_t) (slash - p);
+      else
+	len = grub_strlen (p);
+
+      if (len == 0)
+	{
+	  p++;
+	  continue;
+	}
+
+      if (len >= sizeof (component))
+	return -1;
+
+      grub_memcpy (component, p, len);
+      component[len] = '\0';
+
+      node = grub_fdt_find_subnode (fdt, node, component);
+      if (node < 0)
+	return -1;
+
+      p += len;
+      if (*p == '/')
+	p++;
+    }
+
+  return node;
+}
+
+static void
+fdt_get_max_phandle_recurse (const void *fdt, int nodeoffset,
+			     grub_uint32_t *max)
+{
+  const grub_uint32_t *prop;
+  grub_uint32_t len;
+  int child;
+
+  prop = grub_fdt_get_prop (fdt, nodeoffset, "phandle", &len);
+  if (prop && len == sizeof (grub_uint32_t))
+    {
+      grub_uint32_t val = grub_be_to_cpu32 (*prop);
+      if (val > *max)
+	*max = val;
+    }
+
+  prop = grub_fdt_get_prop (fdt, nodeoffset, "linux,phandle", &len);
+  if (prop && len == sizeof (grub_uint32_t))
+    {
+      grub_uint32_t val = grub_be_to_cpu32 (*prop);
+      if (val > *max)
+	*max = val;
+    }
+
+  child = grub_fdt_first_node (fdt, nodeoffset);
+  while (child >= 0)
+    {
+      fdt_get_max_phandle_recurse (fdt, child, max);
+      child = grub_fdt_next_node (fdt, child);
+    }
+}
+
+grub_uint32_t
+grub_fdt_get_max_phandle (const void *fdt)
+{
+  grub_uint32_t max = 0;
+
+  fdt_get_max_phandle_recurse (fdt, 0, &max);
+  return max;
+}
+
+static int
+fdt_find_node_by_phandle_recurse (const void *fdt, int nodeoffset,
+				  grub_uint32_t phandle)
+{
+  const grub_uint32_t *prop;
+  grub_uint32_t len;
+  int child, result;
+
+  prop = grub_fdt_get_prop (fdt, nodeoffset, "phandle", &len);
+  if (prop && len == sizeof (grub_uint32_t)
+      && grub_be_to_cpu32 (*prop) == phandle)
+    return nodeoffset;
+
+  prop = grub_fdt_get_prop (fdt, nodeoffset, "linux,phandle", &len);
+  if (prop && len == sizeof (grub_uint32_t)
+      && grub_be_to_cpu32 (*prop) == phandle)
+    return nodeoffset;
+
+  child = grub_fdt_first_node (fdt, nodeoffset);
+  while (child >= 0)
+    {
+      result = fdt_find_node_by_phandle_recurse (fdt, child, phandle);
+      if (result >= 0)
+	return result;
+      child = grub_fdt_next_node (fdt, child);
+    }
+
+  return -1;
+}
+
+int
+grub_fdt_find_node_by_phandle (const void *fdt, grub_uint32_t phandle)
+{
+  return fdt_find_node_by_phandle_recurse (fdt, 0, phandle);
+}
+
+int
+grub_fdt_first_prop (const void *fdt, unsigned int nodeoffset,
+		     const char **name, grub_uint32_t *len)
+{
+  grub_uint32_t *token = (void *) ((grub_addr_t) fdt
+				   + grub_fdt_get_off_dt_struct (fdt)
+				   + nodeoffset);
+  grub_uint32_t *end = (void *) struct_end (fdt);
+  char *node_name;
+  grub_uint32_t nameoff;
+
+  if (token >= end || grub_be_to_cpu32 (*token) != FDT_BEGIN_NODE)
+    return -1;
+
+  SKIP_NODE_NAME (node_name, token, end);
+
+  while (token < end)
+    {
+      if (grub_be_to_cpu32 (*token) == FDT_PROP)
+	{
+	  if (token + 2 >= end)
+	    return -1;
+	  if (len)
+	    *len = grub_be_to_cpu32 (*(token + 1));
+	  nameoff = grub_be_to_cpu32 (*(token + 2));
+	  if (name)
+	    *name = (const char *) fdt
+		    + grub_fdt_get_off_dt_strings (fdt) + nameoff;
+	  return (int) ((grub_addr_t) token - (grub_addr_t) fdt
+			- grub_fdt_get_off_dt_struct (fdt));
+	}
+      else if (grub_be_to_cpu32 (*token) == FDT_NOP)
+	token++;
+      else
+	return -1;
+    }
+
+  return -1;
+}
+
+int
+grub_fdt_next_prop (const void *fdt, int propoffset,
+		    const char **name, grub_uint32_t *len)
+{
+  grub_uint32_t *token = (void *) ((grub_addr_t) fdt
+				   + grub_fdt_get_off_dt_struct (fdt)
+				   + propoffset);
+  grub_uint32_t *end = (void *) struct_end (fdt);
+  grub_uint32_t nameoff;
+
+  if (token >= end || grub_be_to_cpu32 (*token) != FDT_PROP)
+    return -1;
+
+  /* Skip past the current property. */
+  token += grub_fdt_prop_entry_size (grub_be_to_cpu32 (*(token + 1)))
+	   / sizeof (*token);
+
+  while (token < end)
+    {
+      if (grub_be_to_cpu32 (*token) == FDT_PROP)
+	{
+	  if (token + 2 >= end)
+	    return -1;
+	  if (len)
+	    *len = grub_be_to_cpu32 (*(token + 1));
+	  nameoff = grub_be_to_cpu32 (*(token + 2));
+	  if (name)
+	    *name = (const char *) fdt
+		    + grub_fdt_get_off_dt_strings (fdt) + nameoff;
+	  return (int) ((grub_addr_t) token - (grub_addr_t) fdt
+			- grub_fdt_get_off_dt_struct (fdt));
+	}
+      else if (grub_be_to_cpu32 (*token) == FDT_NOP)
+	token++;
+      else
+	return -1;
+    }
+
+  return -1;
+}
+
+const void *
+grub_fdt_get_prop_value (const void *fdt, int propoffset)
+{
+  grub_uint32_t *token = (void *) ((grub_addr_t) fdt
+				   + grub_fdt_get_off_dt_struct (fdt)
+				   + propoffset);
+
+  if (grub_be_to_cpu32 (*token) != FDT_PROP)
+    return NULL;
+
+  return token + 3;
+}
+
+int
 grub_fdt_create_empty_tree (void *fdt, unsigned int size)
 {
   struct grub_fdt_empty_tree *et;

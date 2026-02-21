@@ -1922,6 +1922,7 @@ module = {
   name = fdt;
   efi = loader/efi/fdt.c;
   common = lib/fdt.c;
+  common = lib/fdt_overlay.c;
   enable = fdt;
 };
 
